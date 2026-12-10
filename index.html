@@ -184,7 +184,7 @@ pre.pv{font-size:12px;overflow-x:auto;background:var(--bg);padding:8px;border-ra
 <input type="file" id="fbak" accept=".json,application/json,text/plain" hidden>
 <script>
 'use strict';
-const VER='1.0.0', KEY='riskreplay.v1', START_CASH=10000, LOAN=10000, MAX_LOANS=3, REPAY=0.5;
+const VER='1.1.0', KEY='riskreplay.v1', START_CASH=10000, LOAN=10000, MAX_LOANS=3, REPAY=0.5;
 
 /* ---------- icons ---------- */
 const IC={
@@ -266,7 +266,7 @@ tape:{n:'Paper tape',bg:'#f2efe8',card:'#fffdf8',text:'#1b1b1b',accent:'#0b6e4f'
 slate:{n:'Slate',bg:'#e8ecf1',card:'#ffffff',text:'#15202b',accent:'#2459d1'}};
 const STYLES=[['classic','Classic'],['tiles','Tiles'],['outline','Outline'],['poster','Poster'],['soft','Soft']];
 function newRun(){return {id:uid(),started:Date.now(),cash:START_CASH,owed:0,loans:0,repaid:0,trades:[],passes:0,streakW:0,streakD:0,badges:[]}}
-function defaults(){return {v:1,settings:{theme:'terminal',style:'classic',custom:{bg:'#0d0f12',card:'#171b21',text:'#e7e9ec',accent:'#f5a524'},riskWarn:2,slip:1,auto:400,sound:true,haptics:true,ind:{ema20:true,ema50:true,vwap:true,levels:true,vol:true}},
+function defaults(){return {v:1,settings:{theme:'terminal',style:'classic',custom:{bg:'#0d0f12',card:'#171b21',text:'#e7e9ec',accent:'#f5a524'},riskWarn:2,slip:1,auto:400,labels:'left',sound:true,haptics:true,ind:{ema20:true,ema50:true,vwap:true,levels:true,vol:true}},
 datasets:[],active:null,tfs:{},run:newRun(),runs:[],round:null,lastBackup:0,dataSince:0,snooze:0}}
 function norm(o,d){if(Array.isArray(d))return Array.isArray(o)?o:d;if(d&&typeof d==='object'){const r={...(o&&typeof o==='object'?o:{})};for(const k in d)r[k]=norm(o?o[k]:undefined,d[k]);return r}return o===undefined||o===null||typeof o!==typeof d?d:o}
 let S;
@@ -464,9 +464,9 @@ return {n,wins:w.length,losses:l.length,acc:n?w.length/n:null,avgR:n?totR/n:null
 rr:n?sum(T,t=>t.rr)/n:null,disc:n?T.filter(t=>t.riskPct<=S.settings.riskWarn+1e-9).length/n:null,pnl:sum(T,t=>t.pnl),fees:sum(T,t=>t.fees),dd,best:n?Math.max(...T.map(t=>t.R)):null,worst:n?Math.min(...T.map(t=>t.R)):null}}
 
 /* ---------- timer ---------- */
-function startTimer(ms){stopTimer();ui.timer=setInterval(()=>{const r=S.round;if(!r||!(r.phase==='live'||r.phase==='passed')||ui.view!=='trade'){stopTimer();return}
+function startTimer(ms){stopTimer();ui.timer=setInterval(()=>{const r=S.round;if(!r||!(r.phase==='live'||r.phase==='passed'||r.phase==='result')||ui.view!=='trade'){stopTimer();return}
  stepView();if(r.phase==='passed'&&(r.now>=r.passTo||r.atEnd)){stopTimer();save();render();return}
- if(r.phase!=='live'&&r.phase!=='passed'){render();return}if(r.atEnd){stopTimer();render();return}refreshTrade()},ms||S.settings.auto);refreshTrade()}
+ if(r.phase!=='live'&&r.phase!=='passed'&&r.phase!=='result'){render();return}if(r.atEnd){stopTimer();render();return}refreshTrade()},ms||S.settings.auto);refreshTrade()}
 function stopTimer(){if(ui.timer){clearInterval(ui.timer);ui.timer=null}}
 
 /* ---------- views ---------- */
@@ -530,8 +530,13 @@ if(r.phase==='result'){const t=r.res,win=t.pnl>0,why={stop:t.moved?'Trailed stop
  <div class="kv num"><div><small>Result</small><b>${sgn(t.R,2)}R</b></div><div><small>Planned</small><b>${t.rr.toFixed(2)}:1</b></div><div><small>Risked</small><b>${t.riskPct.toFixed(2)}%</b></div>
  <div><small>Worst point</small><b>${MINUS}${t.mae.toFixed(2)}R</b></div><div><small>Best point</small><b>+${t.mfe.toFixed(2)}R</b></div><div><small>Held</small><b>${t.bars} bar${t.bars===1?'':'s'}</b></div></div>
  ${t.repaid?`<p class="small mut">${money(t.repaid)} went to repay your loan.</p>`:''}${prac?'<p class="small mut">Practice round, not scored.</p>':''}
- <button class="big pri" style="width:100%" data-a="nextRound">Next round</button>`}
+ ${reviewHtml(t,ds,L,r)}
+ <div class="acts"><button class="btn" style="min-height:64px" data-a="next" ${r.atEnd?'disabled':''}>${ic('step')}Next bar</button><button class="btn" style="min-height:64px" data-a="auto" ${r.atEnd?'disabled':''}>${ui.timer?ic('pause')+'Pause':ic('play')+'Auto'}</button><button class="big pri" data-a="nextRound">Next round</button></div>`}
 return ''}
+function reviewHtml(t,ds,L,r){const after=r.now-t.xIdx;if(after<=0)return '<p class="small mut" style="margin:4px 0">Keep stepping to see what price did after you got out. It won\u2019t change your score.</p>';
+const B=L.B,rp=Math.abs(t.entry-t.stop0);let hi=-Infinity,lo=Infinity;for(let i=t.eIdx+1;i<=r.now;i++){hi=Math.max(hi,B.h[i]);lo=Math.min(lo,B.l[i])}
+const best=(t.dir>0?hi-t.entry:t.entry-lo)/rp,worst=(t.dir>0?t.entry-lo:hi-t.entry)/rp;
+return `<p class="small num" style="margin:4px 0">${after} bar${after===1?'':'s'} after exit. Since entry: best <b class="up">+${best.toFixed(2)}R</b>, worst <b class="dn">${MINUS}${worst.toFixed(2)}R</b></p>`}
 function stepSize(){const ds=curDs(),L=LD[ds.id],r=S.round,G=groups(L,curTf()),gi=gIdx(G,r.now),b=vbar(L,G,gi,gi,r.now);return Math.max(ds.tick,rt(b.atr*.1,ds.tick))}
 function refreshTrade(){drawChart();const p=$('#panel');if(p)p.innerHTML=panelHtml();const i=$('#info');if(i)i.innerHTML=infoHtml();const h=$('header.top .score b');if(h){const nw=netWorth();h.textContent=money(nw)}}
 
@@ -549,7 +554,7 @@ ui.off=Math.min(ui.off,maxOff());const cnt=ui.zoom,off=ui.off,last=gi-off,pad=of
 const bars=[];for(let g=first;g<=last;g++)bars.push(vbar(L,G,g,gi,r.now));
 const X=k=>PW-(last-(first+k)+pad+.5)*bw;
 let lo=Infinity,hi=-Infinity;for(const b of bars){lo=Math.min(lo,b.l);hi=Math.max(hi,b.h)}
-const o=r.pos||r.tk;if(o&&off===0){for(const v of [o.stop,o.tgt,r.pos?r.pos.entry:r.tk.entry]){lo=Math.min(lo,v);hi=Math.max(hi,v)}}
+const o=r.pos||r.tk;if(r.phase==='result'&&r.res&&off===0){for(const v of [r.res.stop,r.res.tgt,r.res.entry]){lo=Math.min(lo,v);hi=Math.max(hi,v)}}if(o&&off===0){for(const v of [o.stop,o.tgt,r.pos?r.pos.entry:r.tk.entry]){lo=Math.min(lo,v);hi=Math.max(hi,v)}}
 if(hi-lo<ds.tick*4){hi+=ds.tick*2;lo-=ds.tick*2}const pp=(hi-lo)*.06;hi+=pp;lo-=pp;
 const Y=p=>top+(hi-p)/(hi-lo)*PH,P=y=>hi-(y-top)/PH*(hi-lo);CX={bw,Y,P,first,last,X,PW,top,PH};
 const fnt=s=>`${s}px 'IBM Plex Mono',ui-monospace,monospace`;
@@ -583,16 +588,19 @@ const mark=(idx,dir,col,exit)=>{const g=gIdx(G,idx);if(g<first||g>last)return;co
 if(r.pos)mark(r.pos.eIdx,r.pos.dir,TC.acc);
 if(r.phase==='result'&&r.res){mark(r.res.eIdx,r.res.dir,TC.acc);mark(r.res.xIdx,r.res.dir,TC.tx,true)}
 // legend
-x.font=fnt(11);x.textBaseline='alphabetic';let lx=154;const lg=(t,c)=>{x.fillStyle=c;x.fillText(t,lx,22);lx+=x.measureText(t).width+10};if(ind.ema20)lg('EMA20',TC.e20);if(ind.ema50)lg('EMA50',TC.e50);if(ind.vwap&&!daily&&tf<86400)lg('VWAP',TC.vw);
+x.font=fnt(11);x.textBaseline='alphabetic';{const items=[];if(ind.ema20)items.push(['EMA20',TC.e20]);if(ind.ema50)items.push(['EMA50',TC.e50]);if(ind.vwap&&!daily&&tf<86400)items.push(['VWAP',TC.vw]);if(items.length){const tw=items.reduce((a,i)=>a+x.measureText(i[0]).width+8,0),ly=top+PH-6;x.fillStyle=TC.bg;x.globalAlpha=.75;x.fillRect(2,ly-12,tw+6,16);x.globalAlpha=1;let lx=6;for(const [t,c] of items){x.fillStyle=c;x.fillText(t,lx,ly);lx+=x.measureText(t).width+8}}}
 // order lines
-const pill=(v,col,txt,dash)=>{if(v<lo||v>hi)return;const y=Math.round(Y(v))+.5;x.strokeStyle=col;x.lineWidth=1.5;if(dash)x.setLineDash([5,4]);x.beginPath();x.moveTo(0,y);x.lineTo(PW,y);x.stroke();x.setLineDash([]);x.lineWidth=1;
- x.font=fnt(12);const tw=x.measureText(txt).width;x.fillStyle=col;x.fillRect(PW-tw-14,y-10,tw+10,20);x.fillStyle=col===TC.tx?TC.bg:'#fff';x.textBaseline='middle';x.fillText(txt,PW-tw-9,y+1);
- x.fillStyle=col;x.fillRect(PW,y-10,AX,20);x.fillStyle=col===TC.tx?TC.bg:'#fff';x.fillText(fp(v,ds),PW+5,y+1)};
+const LS=S.settings.labels;
+const pill=(v,col,txt,dash,ghost)=>{if(v<lo||v>hi)return;const y=Math.round(Y(v))+.5,fg=col===TC.tx?TC.bg:'#fff';x.globalAlpha=ghost?.6:1;x.strokeStyle=col;x.lineWidth=ghost?1:1.5;if(dash||ghost)x.setLineDash(ghost?[3,4]:[5,4]);x.beginPath();x.moveTo(0,y);x.lineTo(PW,y);x.stroke();x.setLineDash([]);x.lineWidth=1;x.textBaseline='middle';
+ if(LS==='left'){x.font=fnt(11);const tw=x.measureText(txt).width,lx=y<58?104:4;x.fillStyle=col;x.fillRect(lx,y-8,tw+8,16);x.fillStyle=fg;x.fillText(txt,lx+4,y+1)}
+ else if(LS==='light'){x.font=fnt(11);const tw=x.measureText(txt).width;x.fillStyle=col;x.fillText(txt,PW-tw-4,y<top+14?y+9:y-8)}
+ x.font=fnt(12);x.fillStyle=col;x.fillRect(PW,y-10,AX,20);x.fillStyle=fg;x.fillText(fp(v,ds),PW+5,y+1);x.globalAlpha=1};
 if(o){const p=r.pos,e=p?p.entry:r.tk.entry,q=o.qty,d=o.dir;
  pill(e,TC.tx,'Entry',true);
  pill(o.stop,TC.dn,'SL '+money((o.stop-e)*d*ds.pv*q,true));pill(o.tgt,TC.up,'TP '+money((o.tgt-e)*d*ds.pv*q,true));
  // drag handles
  for(const v of [o.stop,o.tgt]){if(v<lo||v>hi)continue;const y=Y(v);x.fillStyle=v===o.stop?TC.dn:TC.up;x.beginPath();x.arc(PW*.42,y,7,0,7);x.fill();x.strokeStyle='#fff';x.lineWidth=1.5;x.beginPath();x.moveTo(PW*.42-3,y-2);x.lineTo(PW*.42+3,y-2);x.moveTo(PW*.42-3,y+2);x.lineTo(PW*.42+3,y+2);x.stroke();x.lineWidth=1}}
+if(r.phase==='result'&&r.res){const t=r.res;pill(t.entry,TC.tx,'Entry',true,true);pill(t.stop,TC.dn,t.moved?'Your stop':'SL',false,true);pill(t.tgt,TC.up,'TP',false,true);pill(t.exit,TC.acc,'Exit',false,true)}
 // last price
 const lc=bars.length?bars[bars.length-1].c:null;if(lc!=null&&off===0&&!o){const y=Math.round(Y(lc))+.5;x.fillStyle=TC.acc;x.fillRect(PW,y-10,AX,20);x.fillStyle=TC.onacc;x.textBaseline='middle';x.font=fnt(12);x.fillText(fp(lc,ds),PW+5,y+1)}
 // crosshair
@@ -660,6 +668,7 @@ return {h:hdrPlain('Settings'),b:`${backupDue()?`<div class="nudge"><b>Back up y
 <p class="small mut" style="margin-top:12px">Autoplay speed</p><div class="styles">${[[800,'Slow'],[400,'Medium'],[150,'Fast']].map(([v,l])=>`<button class="chip ${s.auto===v?'on':''}" data-a="setv" data-k="auto" data-v="${v}">${l}</button>`).join('')}</div></div>
 <div class="card"><h2>Bank rules</h2><p class="small">You start with <b>${money(START_CASH)}</b>. If you can't cover even a one-tick risk, you must take a <b>${money(LOAN)}</b> loan. You get ${MAX_LOANS} loans per run. Half of each profitable trade goes to repaying loans, and your score is cash minus what you owe. Going broke after the third loan means bankruptcy: all stats reset and the run is saved to history.</p>
 <button class="btn dan ${ui.arm==='reset'?'arm':''}" data-a="resetStats">${ui.arm==='reset'?'Tap again to reset':'Reset stats now'}</button></div>
+<div class="card"><h2>Order labels on the chart</h2><p class="small mut">Where the SL, Entry and TP tags sit. Prices always show on the right axis.</p><div class="styles">${[['left','Left tags'],['axis','Axis only'],['light','Light text']].map(([v,l])=>`<button class="chip ${s.labels===v?'on':''}" data-a="setl" data-v="${v}">${l}</button>`).join('')}</div></div>
 <div class="card"><h2>Chart studies</h2>${tog('ema20','EMA 20','Short-term trend','ind')}${tog('ema50','EMA 50','Longer trend','ind')}${tog('vwap','VWAP','Session volume-weighted average, intraday only','ind')}${tog('levels','Prior session high/low','Common support and resistance','ind')}${tog('vol','Volume','','ind')}</div>
 <div class="card"><h2>Theme</h2><div class="themes">${Object.entries(THEMES).map(([k,t])=>`<button class="th ${s.theme===k?'on':''}" data-a="theme" data-v="${k}"><div class="sw">${[t.bg,t.card,t.text,t.accent].map(c=>`<i style="background:${c}"></i>`).join('')}</div>${t.n}</button>`).join('')}<button class="th ${s.theme==='custom'?'on':''}" data-a="theme" data-v="custom"><div class="sw">${[c.bg,c.card,c.text,c.accent].map(x=>`<i style="background:${esc(x)}"></i>`).join('')}</div>Custom</button></div>
 ${s.theme==='custom'?`<div class="colors">${[['bg','Background'],['card','Cards'],['text','Text'],['accent','Accent']].map(([k,l])=>`<label><input type="color" value="${esc(c[k])}" data-i="custom" data-k="${k}">${l}</label>`).join('')}</div>${cr<4.5?`<p class="warn">Text contrast is ${cr.toFixed(1)}:1. Aim for 4.5:1 or more.</p>`:`<p class="small mut">Text contrast ${cr.toFixed(1)}:1</p>`}`:''}</div>
@@ -764,7 +773,7 @@ nudge(d){const r=S.round,o=r.pos||r.tk;const st=stepSize()*+d.v;setLine(d.k,(d.k
 qty(d){const t=S.round.tk;t.qty=clamp(t.qty+ +d.v,1,100);save();refreshTrade()},
 size1(){const t=S.round.tk,ds=curDs(),N=tkNums();t.qty=clamp(Math.floor(N.cash*.01/(N.rp*ds.pv+ds.fee)),1,100);save();refreshTrade()},
 place(){placeTrade();render()},
-next(){stopTimer();stepView();save();if(S.round.phase!=='live')render();else refreshTrade()},
+next(){stopTimer();stepView();save();if(S.round.phase!=='live'&&S.round.phase!=='result')render();else refreshTrade()},
 auto(){if(ui.timer){stopTimer();refreshTrade()}else startTimer()},
 closeNow(){const r=S.round,ds=curDs(),L=LD[ds.id];closePos(L.B.c[r.now]-r.pos.dir*slipPts(ds),'manual',r.now);render()},
 be(){const p=S.round.pos;setLine('sl',p.entry);save();refreshTrade()},
@@ -781,6 +790,7 @@ resetStats(){if(ui.arm!=='reset'){ui.arm='reset';render();return}ui.arm=null;if(
 trade(d){ui.sheet={t:'trade',id:d.v};render()},
 tog(d){if(d.p)S.settings[d.p][d.k]=!S.settings[d.p][d.k];else S.settings[d.k]=!S.settings[d.k];save();render()},
 setv(d){S.settings[d.k]=+d.v;save();render()},
+setl(d){S.settings.labels=d.v;save();render()},
 theme(d){S.settings.theme=d.v;save();render()},
 style(d){S.settings.style=d.v;save();render()},
 export(){exportBak()},copyBak(){copyBak()},importBak(){$('#fbak').value='';$('#fbak').click()},doRestore(){doRestore()},
