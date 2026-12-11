@@ -184,7 +184,7 @@ pre.pv{font-size:12px;overflow-x:auto;background:var(--bg);padding:8px;border-ra
 <input type="file" id="fbak" accept=".json,application/json,text/plain" hidden>
 <script>
 'use strict';
-const VER='1.1.0', KEY='riskreplay.v1', START_CASH=10000, LOAN=10000, MAX_LOANS=3, REPAY=0.5;
+const VER='1.2.0', KEY='riskreplay.v1', START_CASH=10000, LOAN=10000, MAX_LOANS=3, REPAY=0.5;
 
 /* ---------- icons ---------- */
 const IC={
@@ -296,7 +296,8 @@ for(let i=0;i<n;i++){
  ch=Math.max(ch,B.h[i]);cl=Math.min(cl,B.l[i]);cc=B.c[i];
  const w=anyVol?B.v[i]:1;pv+=(B.h[i]+B.l[i]+B.c[i])/3*w;v+=w;vw[i]=v>0?pv/v:B.c[i];
  pdh[i]=ph;pdl[i]=pl;pdc[i]=pc}
-return {id:ds.id,B,n,sess,vw,pdh,pdl,pdc,daily,G:{}}}
+const rolls=(ds.rolls||[]).map(r=>{let lo=0,hi=n;while(lo<hi){const m=(lo+hi)>>1;if(B.t[m]<r.t)lo=m+1;else hi=m}return {...r,i:lo}}).filter(r=>r.i>0&&r.i<n);
+return {id:ds.id,B,n,sess,vw,pdh,pdl,pdc,daily,G:{},rolls,rollSet:new Set(rolls.map(r=>r.i)),con0:ds.con0||''}}
 function gkey(L,i,tf){if(tf>=604800)return Math.floor((L.sess[i]+3)/7);if(tf>=86400)return L.sess[i];return Math.floor(L.B.t[i]/tf)}
 function groups(L,tf){
 if(L.G[tf])return L.G[tf];const B=L.B,n=L.n,st=[];let pk=null;
@@ -341,7 +342,7 @@ const find=(...names)=>h0.findIndex(x=>names.includes(x));
 if(hasHead){
  idx.o=find('open','o','open price','opening price');idx.h=find('high','h','high price');idx.l=find('low','l','low price');idx.c=find('close','c','last','close/last','close price','closing price','settle','price');
  idx.v=find('volume','vol','v','total volume','tick volume','tickvol','vol.');idx.dt=find('datetime','timestamp','date/time','date time','time (utc)','gmt time','local time');
- idx.d=find('date','day','trade date','tradedate');idx.t=find('time','bar time');
+ idx.s=find('symbol','contract','ticker','instrument','sym','root symbol','contract symbol');idx.d=find('date','day','trade date','tradedate');idx.t=find('time','bar time');
  if(idx.o<0||idx.h<0||idx.l<0||idx.c<0)throw new Error('Could not find open, high, low and close columns. Found: '+h0.join(', '));
  if(idx.dt<0){if(idx.d>=0&&idx.t>=0){const s=splitLine(lines[1],d)[idx.t]||'';if(parseTime(s)){idx.dt=idx.t;idx.d=-1;idx.t=-1}}else if(idx.d>=0){idx.dt=idx.d;idx.d=-1}else if(idx.t>=0){idx.dt=idx.t;idx.t=-1}}
  if(idx.dt<0&&!(idx.d>=0&&idx.t>=0))throw new Error('Could not find a date or time column.');
@@ -355,15 +356,40 @@ for(let k=hasHead?1:0;k<lines.length;k++){const r=splitLine(lines[k],d);
  const p=ts?parseTime(ts):null;let o=num(r[idx.o]),h=num(r[idx.h]),l=num(r[idx.l]),c=num(r[idx.c]),v=idx.v>=0&&idx.v!==undefined?num(r[idx.v]):0;
  if(!p||[o,h,l,c].some(x=>!isFinite(x))){skipped++;continue}
  if(utc===null)utc=p.utc;if(!isFinite(v)||v<0)v=0;
- rows.push([p.t,o,Math.max(o,h,l,c),Math.min(o,h,l,c),c,v])}
+ rows.push([p.t,o,Math.max(o,h,l,c),Math.min(o,h,l,c),c,v,idx.s>=0&&idx.s!==undefined?String(r[idx.s]||'').trim().replace(/^"|"$/g,''):''])}
 if(rows.length<50)throw new Error('Only '+rows.length+' valid rows found. Need at least 600 bars to play.');
 rows.sort((a,b)=>a[0]-b[0]);
-const ded=[];for(const r of rows){if(ded.length&&ded[ded.length-1][0]===r[0]){ded[ded.length-1]=r;continue}ded.push(r)}
-const diffs=[];for(let i=1;i<ded.length&&diffs.length<4000;i++)diffs.push(ded[i][0]-ded[i-1][0]);diffs.sort((a,b)=>a-b);const med=diffs[diffs.length>>1]||60;
+const cons=contractsOf(rows),multi=cons.length>1,ded=multi?rows:dedup(rows),dd=multi?dedup(rows.filter(r=>r[6]===cons.reduce((a,b)=>b.n>a.n?b:a).s)):ded;
+const diffs=[];for(let i=1;i<dd.length&&diffs.length<4000;i++)diffs.push(dd[i][0]-dd[i-1][0]);diffs.sort((a,b)=>a-b);const med=diffs[diffs.length>>1]||60;
 let base=med>=72000?86400:med>=3600?Math.round(med/3600)*3600:med>=60?Math.round(med/60)*60:Math.max(1,med);
 const up=(name||'').toUpperCase().replace(/[^A-Z0-9]/g,' ');let sym=null;
 for(const p of [...PRE].sort((a,b)=>b.sym.length-a.sym.length)){if(new RegExp('(^|\\s)'+p.sym+'([FGHJKMNQUVXZ]\\d{1,2})?(\\s|$|\\d)').test(up)||up.startsWith(p.sym)){sym=p.sym;break}}
-return {rows:ded,skipped,utc:!!utc,base,sym,cols:hasHead?h0.join(', '):'(no header, guessed order)'}}
+if(cons[0].s){const m=cons[0].s.toUpperCase().match(/^([A-Z0-9]+?)(?:[\s\-_.]|[FGHJKMNQUVXZ]\d{1,2}$|$)/);const hit=m&&PRE.find(x=>x.sym===m[1]);if(hit)sym=hit.sym}
+// guess file time zone from the daily CME maintenance break (5-6 PM New York)
+let tzGuess=null;if(!utc&&base<3600&&dd.length>2000){const hc=new Array(24).fill(0);for(const r of dd){const d=new Date(r[0]*1000),w=d.getUTCDay();if(w>=1&&w<=4)hc[d.getUTCHours()]++}const mx=Math.max(...hc);const low=hc.map((c,h)=>[c,h]).filter(x=>x[0]<mx*.2).map(x=>x[1]);
+ if(low.length&&low.length<=3){const h=low[0];tzGuess=h===17?'ny':h===16?'chi':(h===21||h===22)?'utc':null}}
+return {rows:ded,cons,mode:multi?'adj':'',tzGuess,skipped,utc:!!utc,base,sym,cols:hasHead?h0.join(', '):'(no header, guessed order)'}}
+
+/* ---------- contracts and rolls ---------- */
+function dedup(rows){const out=[];for(const r of rows){if(out.length&&out[out.length-1][0]===r[0]){out[out.length-1]=r;continue}out.push(r)}return out}
+function contractsOf(rows){const m=new Map();for(const r of rows){const k=r[6]||'';let c=m.get(k);if(!c){c={s:k,n:0,first:r[0],last:r[0]};m.set(k,c)}c.n++;if(r[0]<c.first)c.first=r[0];if(r[0]>c.last)c.last=r[0]}return [...m.values()].sort((a,b)=>a.first-b.first||a.last-b.last)}
+// Continuous chart: roll to the next contract on the first day its volume beats the current one, or when the current one ends.
+// adjust=true back-adjusts older contracts by the roll gap (close-to-close at the roll) so there is no artificial jump.
+function stitch(rows,cons,adjust){
+const per=new Map(cons.map(c=>[c.s,[]]));for(const r of rows)per.get(r[6]||'').push(r);for(const c of cons)per.set(c.s,dedup(per.get(c.s)));
+const day=t=>Math.floor(t/86400),vol=a=>{const m=new Map();for(const r of a){const d=day(r[0]);m.set(d,(m.get(d)||0)+r[5])}return m};
+const segs=[],rolls=[];let cur=cons[0],from=-Infinity;
+for(let k=1;k<cons.length;k++){const nx=cons[k],A=per.get(cur.s),N=per.get(nx.s);if(nx.last<=cur.last)continue;
+ const va=vol(A),vb=vol(N);let rollT=null;for(const d of [...vb.keys()].filter(d=>va.has(d)).sort((a,b)=>a-b)){if(vb.get(d)>va.get(d)){const f=N.find(r=>day(r[0])===d&&r[0]>from);if(f){rollT=f[0];break}}}
+ if(rollT==null){const f=N.find(r=>r[0]>cur.last);if(!f)continue;rollT=f[0]}
+ let ai=-1;for(let i=A.length-1;i>=0;i--)if(A[i][0]<rollT){ai=i;break}if(ai<0)continue;const a=A[ai];
+ let b=null;for(let i=N.length-1;i>=0;i--)if(N[i][0]<=a[0]){b=N[i];break}const gap=b?b[4]-a[4]:N.find(r=>r[0]>=rollT)[1]-a[4];
+ segs.push({s:cur.s,from,to:rollT});rolls.push({t:rollT,from:cur.s,to:nx.s,gap:Math.round(gap*1e6)/1e6});from=rollT;cur=nx}
+segs.push({s:cur.s,from,to:Infinity});
+let cum=0;const parts=[];const q=x=>Math.round(x*1e6)/1e6;
+for(let k=segs.length-1;k>=0;k--){const sg=segs[k],a=per.get(sg.s).filter(r=>r[0]>=sg.from&&r[0]<sg.to);parts.unshift(cum?a.map(r=>[r[0],q(r[1]+cum),q(r[2]+cum),q(r[3]+cum),q(r[4]+cum),r[5],r[6]]):a);if(adjust&&k>0)cum+=rolls[k-1].gap}
+return {rows:parts.flat(),rolls,first:segs[0].s}}
+function conAt(L,i){if(!L||!L.rolls)return '';let c=L.con0||'';for(const r of L.rolls){if(r.i<=i)c=r.to;else break}return c}
 
 /* ---------- theme ---------- */
 function hex2rgb(h){h=String(h).replace('#','');if(h.length===3)h=h.split('').map(c=>c+c).join('');const n=parseInt(h,16)||0;return [n>>16&255,n>>8&255,n&255]}
@@ -419,7 +445,8 @@ if(r.now+1>=L.n){if(r.pos)closePos(L.B.c[r.now],'end',r.now);return true}
 r.now++;
 if(r.pos)return fill(r.now);return false}
 function fill(i){
-const r=S.round,p=r.pos,ds=curDs(),B=LD[ds.id].B,o=B.o[i],h=B.h[i],l=B.l[i],s=slipPts(ds),d=p.dir;let ex=null,why=null;
+const r=S.round,p=r.pos,ds=curDs(),L=LD[ds.id],B=L.B,o=B.o[i],h=B.h[i],l=B.l[i],s=slipPts(ds),d=p.dir;let ex=null,why=null;
+if(ds.rollMode==='act'&&L.rollSet.has(i)){r.now=i-1;closePos(B.c[i-1]-d*s,'roll',i-1);return true}
 if(d>0){if(o<=p.stop){ex=o-s;why='stop'}else if(o>=p.tgt){ex=o;why='target'}else if(l<=p.stop){ex=p.stop-s;why='stop'}else if(h>=p.tgt){ex=p.tgt;why='target'}}
 else{if(o>=p.stop){ex=o+s;why='stop'}else if(o<=p.tgt){ex=o;why='target'}else if(h>=p.stop){ex=p.stop+s;why='stop'}else if(l<=p.tgt){ex=p.tgt;why='target'}}
 const lo=ex!=null?Math.min(ex,Math.max(l,d>0?ex:l)):l,hi=ex!=null?Math.max(ex,Math.min(h,d<0?ex:h)):h;
@@ -485,7 +512,7 @@ return {h:hdrTrade(ds,L),b:`<div class="tfrow">${tfOptions(ds).map(t=>`<button c
 <div id="panel">${panelHtml()}</div>`,after:()=>{chartBind($('#cv'));drawChart();
  if(!ds.sample&&S.run.cash<minRisk(ds)&&!ui.sheet&&r.phase!=='live'&&r.phase!=='setup'){ui.sheet={t:S.run.loans<MAX_LOANS?'loan':'broke',lock:true};render()}
  if(r.phase==='live'&&ui.timer==null)wake(true);if(r.phase==='passed'&&r.now<r.passTo&&!ui.timer)startTimer(70)}}};
-function hdrTrade(ds,L){const nw=netWorth();return `<button class="dschip" data-a="pickDs" ${S.round&&(S.round.phase==='live')?'disabled':''}><span>${esc(ds.sym||ds.name)}</span>${ic('down')}</button>
+function hdrTrade(ds,L){const nw=netWorth();return `<button class="dschip" data-a="pickDs" ${S.round&&(S.round.phase==='live')?'disabled':''}><span>${esc(ds.sym||ds.name)}</span>${L&&S.round&&!S.round.err&&conAt(L,S.round.now)&&conAt(L,S.round.now)!==ds.sym?`<small>${esc(conAt(L,S.round.now))}</small>`:''}${ic('down')}</button>
 <div class="score"><b class="num ${nw<0?'dn':''}">${money(nw)}</b><small>${ds.sample?'<span style="color:var(--acc)">Practice, not scored</span>':esc(rank(nw).name)+(S.run.owed>0?' · owes '+money(S.run.owed):'')}</small></div>`}
 function infoHtml(){const r=S.round,ds=curDs(),L=LD[ds.id];if(!r||r.err||!L)return '';const tf=curTf(),G=groups(L,tf),gi=gIdx(G,r.now),b=vbar(L,G,gi,gi,r.now),t=L.B.t[r.now];
 const daily=ds.base>=86400;let tag='';if(!daily){const d=new Date(t*1000),m=d.getUTCHours()*60+d.getUTCMinutes(),w=RTH[ds.grp]||RTH.eq,dw=d.getUTCDay();tag=(dw>0&&dw<6&&m>=w[0]&&m<w[1])?'RTH':'ETH'}
@@ -525,7 +552,7 @@ if(r.phase==='passed'){const done=r.now>=r.passTo||r.atEnd;const B=L.B,c0=B.c[r.
  return `<div class="bank"><span>You passed${prac?'':'. Passes don’t affect accuracy.'}</span></div>
  ${isFinite(hi)?`<p class="small num" style="margin:4px 0 8px">After your pass: high <b class="up">+${fp(hi-c0,ds)}</b> pts (${money((hi-c0)*ds.pv)}/ct), low <b class="dn">${MINUS}${fp(c0-lo,ds)}</b> pts (${money((c0-lo)*ds.pv)}/ct)</p>`:'<p class="small mut">Showing what happened next…</p>'}
  <button class="big pri" style="width:100%" data-a="nextRound" ${done?'':'disabled'}>${done?'Next round':'Playing next bars…'}</button>`}
-if(r.phase==='result'){const t=r.res,win=t.pnl>0,why={stop:t.moved?'Trailed stop hit':'Stop hit',target:'Target hit',manual:'Closed by you',end:'End of data'}[t.why];
+if(r.phase==='result'){const t=r.res,win=t.pnl>0,why={stop:t.moved?'Trailed stop hit':'Stop hit',target:'Target hit',manual:'Closed by you',end:'End of data',roll:'Contract roll'}[t.why];
  return `<div class="res pos"><h3 class="${win?'up':'dn'}">${win?'Profit':'Loss'} · ${esc(why)}</h3><b class="pl num ${win?'up':'dn'}">${money(t.pnl,true)}</b></div>
  <div class="kv num"><div><small>Result</small><b>${sgn(t.R,2)}R</b></div><div><small>Planned</small><b>${t.rr.toFixed(2)}:1</b></div><div><small>Risked</small><b>${t.riskPct.toFixed(2)}%</b></div>
  <div><small>Worst point</small><b>${MINUS}${t.mae.toFixed(2)}R</b></div><div><small>Best point</small><b>+${t.mfe.toFixed(2)}R</b></div><div><small>Held</small><b>${t.bars} bar${t.bars===1?'':'s'}</b></div></div>
@@ -569,6 +596,9 @@ bars.forEach((b,k)=>{if((first+k)%every)return;const xx=X(k);if(xx<22||xx>PW-14)
 x.textAlign='left';
 // session boundaries on intraday
 if(!daily){bars.forEach((b,k)=>{if(k===0)return;const i0=G.st[first+k];if(L.sess[i0]!==L.sess[G.st[first+k-1]]){const xx=Math.round(X(k)-bw/2)+.5;x.strokeStyle=TC.mut;x.globalAlpha=.35;x.setLineDash([2,4]);x.beginPath();x.moveTo(xx,top);x.lineTo(xx,top+PH);x.stroke();x.setLineDash([]);x.globalAlpha=1}})}
+// contract rolls
+if(L.rolls.length){x.font=fnt(11);x.textBaseline='alphabetic';for(const rl of L.rolls){if(rl.i>r.now)break;const g=gIdx(G,rl.i);if(g<first||g>last||g===0)continue;const xx=Math.round(X(g-first)-bw/2)+.5;x.strokeStyle=TC.acc;x.setLineDash([4,3]);x.beginPath();x.moveTo(xx,top);x.lineTo(xx,top+PH+VH);x.stroke();x.setLineDash([]);
+ const t='Roll to '+rl.to,tw=x.measureText(t).width,lx=Math.min(xx+4,PW-tw-6);x.fillStyle=TC.bg;x.globalAlpha=.8;x.fillRect(lx-2,top+PH-30,tw+4,15);x.globalAlpha=1;x.fillStyle=TC.acc;x.fillText(t,lx,top+PH-19)}}
 // zones for position
 const zone=(a,b,col)=>{x.fillStyle=col;x.globalAlpha=.1;x.fillRect(0,Math.min(Y(a),Y(b)),PW,Math.abs(Y(a)-Y(b)));x.globalAlpha=1};
 if(o){const e=r.pos?r.pos.entry:r.tk.entry;zone(e,o.stop,TC.dn);zone(e,o.tgt,TC.up)}
@@ -652,12 +682,12 @@ ${be}${eq}${hist}
 <div class="card"><h2>Past runs</h2>${runs}</div>`}};
 
 /* ---------- data view ---------- */
-V.data=()=>{const list=S.datasets.length?`<ul class="list">${S.datasets.map(d=>`<li><button class="grow" data-a="useDs" data-v="${d.id}"><b>${esc(d.sym||d.name)} · ${tfLabel(d.base)}${d.sample?' · practice':''}${d.id===(curDs()||{}).id?' · in use':''}</b><small class="num">${d.n.toLocaleString()} bars · ${fdate(d.first)} to ${fdate(d.last)} · $${d.pv}/pt</small></button><button class="nb" data-a="editDs" data-v="${d.id}" aria-label="Edit">${ic('set')}</button></li>`).join('')}</ul>`:'<div class="empty" style="padding:16px">No charts yet. Upload a CSV to start.</div>';
+V.data=()=>{const list=S.datasets.length?`<ul class="list">${S.datasets.map(d=>`<li><button class="grow" data-a="useDs" data-v="${d.id}"><b>${esc(d.sym||d.name)} · ${tfLabel(d.base)}${d.sample?' · practice':''}${d.id===(curDs()||{}).id?' · in use':''}</b><small class="num">${d.n.toLocaleString()} bars · ${fdate(d.first)} to ${fdate(d.last)} · $${d.pv}/pt${d.rolls&&d.rolls.length?` · ${d.rolls.length} roll${d.rolls.length===1?'':'s'}, ${d.rollMode==='adj'?'back-adjusted':'actual prices'}`:d.con0&&d.con0!==d.sym?' · '+esc(d.con0):''}</small></button><button class="nb" data-a="editDs" data-v="${d.id}" aria-label="Edit">${ic('set')}</button></li>`).join('')}</ul>`:'<div class="empty" style="padding:16px">No charts yet. Upload a CSV to start.</div>';
 return {h:hdrPlain('Data'),b:`<div class="card"><h2>Your charts</h2>${list}<div class="btns"><button class="btn pri" data-a="upload">${ic('upload')}Upload CSV</button>${S.datasets.some(d=>d.sample)?'':'<button class="btn" data-a="sample">Load practice data</button>'}</div></div>
 <div class="card"><h2>What to upload</h2><p class="small">A CSV or text file of price bars, oldest or newest first. Any futures ticker works. Columns are detected by name:</p><pre class="pv">Date,Time,Open,High,Low,Close,Volume
 2025-03-04,09:30,5815.25,5818.50,5812.00,5817.75,8421</pre>
 <p class="small">Also accepted: one combined date-time column, Unix timestamps (TradingView), ISO times with offsets, US dates like 03/04/2025, and NinjaTrader text exports (<span class="num">20250304 093000;open;high;low;close;vol</span>).</p>
-<p class="small">Bars of 1 minute to 1 day work. Use at least 600 bars. You can view higher timeframes built from your bars, and the chart never shows bars after "now".</p></div>`}};
+<p class="small">Files with a symbol column holding several contract months (like ES 0326, ES 0626) are joined into one continuous chart that rolls by volume, or you can pick one month.</p><p class="small">Bars of 1 minute to 1 day work. Use at least 600 bars. You can view higher timeframes built from your bars, and the chart never shows bars after "now".</p></div>`}};
 
 /* ---------- settings view ---------- */
 V.settings=()=>{const s=S.settings,c=s.custom,cr=contrast(c.text,c.bg);
@@ -692,11 +722,13 @@ else if(sh.t==='help')b=`<button class="x" data-a="closeSheet" aria-label="Close
 <p class="small"><b>Score:</b> cash minus loans owed, using real point values and round-trip fees.</p>`;
 else if(sh.t==='pickDs')b=`<button class="x" data-a="closeSheet" aria-label="Close">${ic('x')}</button><h2>Choose chart</h2><ul class="list">${S.datasets.map(d=>`<li><button class="grow" data-a="useDs" data-v="${d.id}"><b>${esc(d.sym||d.name)} · ${tfLabel(d.base)}${d.sample?' · practice':''}</b><small>${esc(d.name)}</small></button>${d.id===(curDs()||{}).id?ic('shield'):''}</li>`).join('')}</ul><div class="btns"><button class="btn" data-a="upload">${ic('upload')}Upload CSV</button></div>`;
 else if(sh.t==='import'){const im=ui.imp;b=`<button class="x" data-a="closeSheet" aria-label="Close">${ic('x')}</button><h2>Import chart</h2>
-<p class="small num">${im.rows.length.toLocaleString()} bars · ${tfLabel(im.base)} · ${fdate(im.rows[0][0])} to ${fdate(im.rows[im.rows.length-1][0])}${im.skipped?` · ${im.skipped} rows skipped`:''}</p><p class="small mut">Columns: ${esc(im.cols)}</p>
+<p class="small num">${im.rows.length.toLocaleString()} ${im.cons.length>1?'rows':'bars'} · ${tfLabel(im.base)} · ${fdate(im.rows[0][0])} to ${fdate(im.rows[im.rows.length-1][0])}${im.skipped?` · ${im.skipped} rows skipped`:''}</p><p class="small mut">Columns: ${esc(im.cols)}</p>
 <label class="fld">Name<input class="inp" data-i="imp" data-k="name" value="${esc(im.name)}"></label>
+${im.cons.length>1?`<label class="fld">${im.cons.length} contract months found<select class="inp" data-i="imp" data-k="mode"><option value="adj" ${im.mode==='adj'?'selected':''}>Continuous, back-adjusted (recommended)</option><option value="act" ${im.mode==='act'?'selected':''}>Continuous, actual prices</option>${im.cons.map(c=>`<option value="${esc(c.s)}" ${im.mode===c.s?'selected':''}>Only ${esc(c.s)} · ${c.n.toLocaleString()} bars</option>`).join('')}</select></label>
+<p class="small mut">${im.mode==='adj'?'One chart that rolls to the next contract when its daily volume is higher, or when the old one ends. Older contracts are shifted by the roll gap so there\u2019s no fake jump, so their prices won\u2019t match old quotes exactly.':im.mode==='act'?'One chart that rolls to the next contract when its daily volume is higher, or when the old one ends. Real prices, so you\u2019ll see a gap at each roll, and an open trade is closed at the roll.':'Only this contract month. Overlapping bars from other months are left out.'}</p>`:''}
 <label class="fld">Contract<select class="inp" data-i="imp" data-k="sym">${PRE.map(p=>`<option value="${p.sym}" ${im.sym===p.sym?'selected':''}>${p.sym} · ${esc(p.name)}</option>`).join('')}<option value="" ${!im.sym?'selected':''}>Other (enter values)</option></select></label>
 <div class="grid3"><label class="fld">$ per point<input class="inp num" inputmode="decimal" data-i="imp" data-k="pv" value="${im.pv}"></label><label class="fld">Tick size<input class="inp num" inputmode="decimal" data-i="imp" data-k="tick" value="${im.tick}"></label><label class="fld">Fee / round trip<input class="inp num" inputmode="decimal" data-i="imp" data-k="fee" value="${im.fee}"></label></div>
-${im.utc?'<p class="small mut">Times have a time zone, converted to New York time.</p>':`<label class="fld">Times in the file are in<select class="inp" data-i="imp" data-k="tz"><option value="ny" ${im.tz==='ny'?'selected':''}>New York (ET)</option><option value="chi" ${im.tz==='chi'?'selected':''}>Chicago (CT)</option><option value="utc" ${im.tz==='utc'?'selected':''}>UTC</option></select></label>`}
+${im.utc?'<p class="small mut">Times have a time zone, converted to New York time.</p>':`<label class="fld">Times in the file are in<select class="inp" data-i="imp" data-k="tz"><option value="ny" ${im.tz==='ny'?'selected':''}>New York (ET)</option><option value="chi" ${im.tz==='chi'?'selected':''}>Chicago (CT)</option><option value="utc" ${im.tz==='utc'?'selected':''}>UTC</option></select></label>${im.tzGuess?`<p class="small mut">Picked from the daily 5\u20136 PM New York trading break in your file.</p>`:''}`}
 <p class="small mut">Fees are a typical all-in round trip. Check your broker's rate.</p>
 ${im.rows.length<600?'<p class="warn">Fewer than 600 bars. You can import it, but rounds need 600+.</p>':''}
 <button class="big pri" style="width:100%;margin-top:12px" data-a="doImport">Import</button>`}
@@ -710,7 +742,7 @@ else if(sh.t==='trade'){const t=S.run.trades.find(x=>x.id===sh.id);if(!t)return 
 <div><small>Entry</small><b>${fp(t.entry,ds)}</b></div><div><small>Exit</small><b>${fp(t.exit,ds)}</b></div><div><small>Risked</small><b>${t.riskPct.toFixed(2)}%</b></div>
 <div><small>First stop</small><b>${fp(t.stop0,ds)}</b></div><div><small>First target</small><b>${fp(t.tgt0,ds)}</b></div><div><small>Fees</small><b>${money(t.fees)}</b></div>
 <div><small>Worst</small><b>${MINUS}${t.mae.toFixed(2)}R</b></div><div><small>Best</small><b>+${t.mfe.toFixed(2)}R</b></div><div><small>Held</small><b>${t.bars} bars</b></div></div>
-<p class="small mut">${esc(ft(t.eT,t.tf>=86400))} to ${esc(ft(t.xT,t.tf>=86400))} · ${esc({stop:t.moved?'trailed stop':'stop',target:'target',manual:'closed by you',end:'end of data'}[t.why])}</p>
+<p class="small mut">${esc(ft(t.eT,t.tf>=86400))} to ${esc(ft(t.xT,t.tf>=86400))} · ${esc({stop:t.moved?'trailed stop':'stop',target:'target',manual:'closed by you',end:'end of data',roll:'closed at contract roll'}[t.why])}</p>
 ${t.mfe>=1&&t.pnl<=0?'<p class="small">This trade was up at least 1R before it lost. Consider a trailing stop or a closer target.</p>':''}${t.mae<.3&&t.why==='target'?'<p class="small">Clean entry: it barely went against you.</p>':''}`}
 else if(sh.t==='restore'){const n=sh.data.state.datasets?sh.data.state.datasets.length:0;b=`<button class="x" data-a="closeSheet" aria-label="Close">${ic('x')}</button><h2>Replace everything?</h2><p>This replaces your bank, stats, run history, settings and charts with the backup from ${sh.data.at?fdate(sh.data.at/1000):'the file'} (${n} chart${n===1?'':'s'}, ${(sh.data.state.run&&sh.data.state.run.trades||[]).length} trades).</p>${sh.data.bars?'':'<p class="small mut">This backup has no chart data, so charts not already on this phone will need re-uploading.</p>'}<button class="big pri" style="width:100%" data-a="doRestore">Replace with backup</button>`}
 return `<div class="sheet"><div class="scrim" ${sh.lock?'':'data-a="closeSheet"'}></div><div class="body">${b}</div></div>`}
@@ -728,12 +760,16 @@ function backupDue(){const has=S.run.trades.length>0||S.runs.length>0||S.dataset
 /* ---------- import / export ---------- */
 function readFile(f){return new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=()=>rej(r.error);r.readAsText(f)})}
 async function onCsv(f){try{const txt=await readFile(f);const p=parseCSV(txt,f.name);const pre=PRE.find(x=>x.sym===p.sym);
- ui.imp={...p,name:f.name.replace(/\.(csv|txt)$/i,''),sym:p.sym||'',pv:pre?pre.pv:1,tick:pre?pre.tick:.01,fee:pre?pre.fee:4.5,tz:'ny'};ui.sheet={t:'import'};render()}catch(e){toast(e.message||'Could not read that file.')}}
+ ui.imp={...p,name:f.name.replace(/\.(csv|txt)$/i,''),sym:p.sym||'',pv:pre?pre.pv:1,tick:pre?pre.tick:.01,fee:pre?pre.fee:4.5,tz:p.tzGuess||'ny'};ui.sheet={t:'import'};render()}catch(e){toast(e.message||'Could not read that file.')}}
 async function doImport(){const im=ui.imp;const pv=+im.pv,tick=+im.tick,fee=+im.fee;if(!(pv>0)||!(tick>0)||!(fee>=0))return toast('Enter a $ per point, tick size and fee.');
-const n=im.rows.length,B={t:new Float64Array(n),o:new Float64Array(n),h:new Float64Array(n),l:new Float64Array(n),c:new Float64Array(n),v:new Float64Array(n)};
-for(let i=0;i<n;i++){const r=im.rows[i];let t=r[0];if(im.base<86400){if(im.utc||im.tz==='utc')t=nySecFromUtc(t);else if(im.tz==='chi')t+=3600}B.t[i]=t;B.o[i]=r[1];B.h[i]=r[2];B.l[i]=r[3];B.c[i]=r[4];B.v[i]=r[5]}
+const cv=t=>{if(im.base<86400){if(im.utc||im.tz==='utc')return nySecFromUtc(t);if(im.tz==='chi')return t+3600}return t};
+let rows=im.rows.map(r=>[cv(r[0]),r[1],r[2],r[3],r[4],r[5],r[6]]);rows.sort((a,b)=>a[0]-b[0]);let rolls=[],con0='',rollMode='';
+if(im.cons.length>1){if(im.mode==='adj'||im.mode==='act'){const st=stitch(rows,im.cons,im.mode==='adj');rows=st.rows;rolls=st.rolls;con0=st.first;rollMode=im.mode}else{rows=dedup(rows.filter(r=>r[6]===im.mode));con0=im.mode}}else{rows=dedup(rows);con0=im.cons[0].s}
+if(rows.length<2)return toast('No bars left to import.');
+const n=rows.length,B={t:new Float64Array(n),o:new Float64Array(n),h:new Float64Array(n),l:new Float64Array(n),c:new Float64Array(n),v:new Float64Array(n)};
+for(let i=0;i<n;i++){const r=rows[i];B.t[i]=r[0];B.o[i]=r[1];B.h[i]=r[2];B.l[i]=r[3];B.c[i]=r[4];B.v[i]=r[5]}
 const ord=[...B.t.keys()];let sorted=true;for(let i=1;i<n;i++)if(B.t[i]<B.t[i-1]){sorted=false;break}if(!sorted){ord.sort((a,b)=>B.t[a]-B.t[b]);for(const k of ['t','o','h','l','c','v']){const a=B[k];B[k]=Float64Array.from(ord.map(i=>a[i]))}}
-const pre=PRE.find(x=>x.sym===im.sym);const id=uid();const ds={id,name:im.name||im.sym||'Chart',sym:im.sym||(im.name||'').slice(0,8).toUpperCase(),pv,tick,fee,grp:pre?pre.grp:'eq',base:im.base,n,first:B.t[0],last:B.t[n-1],sample:false,added:Date.now()};
+const pre=PRE.find(x=>x.sym===im.sym);const id=uid();const ds={id,name:im.name||im.sym||'Chart',sym:im.sym||(im.name||'').slice(0,8).toUpperCase(),pv,tick,fee,grp:pre?pre.grp:'eq',base:im.base,n,first:B.t[0],last:B.t[n-1],sample:false,added:Date.now(),con0,rolls,rollMode};
 await DB.put(id,B);S.datasets.push(ds);S.active=id;S.round=null;if(!S.dataSince)S.dataSince=Date.now();ui.sheet=null;ui.imp=null;save();
 try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}ui.view='trade';render();toast('Imported '+n.toLocaleString()+' bars')}
 function mulberry(a){return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
@@ -804,6 +840,7 @@ document.addEventListener('input',e=>{const el=e.target;if(!el.dataset||!el.data
  else if(el.dataset.i==='ds'){const d=S.datasets.find(x=>x.id===ui.sheet.id);if(!d)return;if(k==='name'){d.name=v}else{const n=parseFloat(v);if(n>0||(k==='fee'&&n>=0))d[k]=n}save()}});
 document.addEventListener('change',e=>{const el=e.target;if(el.id==='fcsv'&&el.files[0])onCsv(el.files[0]);else if(el.id==='fbak'&&el.files[0])onBak(el.files[0]);
  else if(el.dataset&&el.dataset.i==='imp'&&el.dataset.k==='sym'){const p=PRE.find(x=>x.sym===el.value);ui.imp.sym=el.value;if(p){ui.imp.pv=p.pv;ui.imp.tick=p.tick;ui.imp.fee=p.fee}render()}
+ else if(el.dataset&&el.dataset.i==='imp'&&el.dataset.k==='mode'){ui.imp.mode=el.value;render()}
  else if(el.dataset&&el.dataset.i==='custom')render()});
 window.addEventListener('resize',()=>{if(ui.view==='trade')drawChart()});
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stopTimer()});
